@@ -242,6 +242,80 @@ class SettingsEdgeTest {
 }
 EOF
 
+# The store reached through a property the test holds, which is how a settings screen test
+# usually gets at it: the block names `settings`, and a rule that only looks for
+# `AppContainer` and friends reads that file as one with no store in it.
+mkdir -p "$work/blocking-aliased"
+cat >"$work/blocking-aliased/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# The same binding split after its `=`, which is what ktfmt leaves when the initializer is
+# long: the declaration has to be read across the line break, not one line at a time.
+mkdir -p "$work/blocking-aliased-split"
+cat >"$work/blocking-aliased-split/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings =
+        AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.filter { it.controlsEdge == ControlsEdge.LEFT }.first()
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# Setup and assertions through the same property stay allowed, so following the name does
+# not turn an ordinary test into a failure.
+mkdir -p "$work/blocking-aliased-setup"
+cat >"$work/blocking-aliased-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        runBlocking { settings.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { settings.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
+# A property bound to the container is not a property bound to the store: waiting on what
+# else it exposes is an ordinary wait, and a rule that followed the container name as a
+# whole would refuse it.
+mkdir -p "$work/container-alias"
+cat >"$work/container-alias/PlaybackTest.kt" <<'EOF'
+class PlaybackTest {
+    private val app = AppContainer(context)
+
+    @Test
+    fun thePlayerStarts() {
+        val playing = runBlocking {
+            app.playback.state.first { it.isPlaying }
+        }
+        assertTrue(playing.isPlaying)
+    }
+}
+EOF
+
 # A commented-out wait is not a call. The filter that drops comments is easy to lose in
 # a rewrite of the guard, and losing it turns every explanation of this rule into a
 # failure.
@@ -279,6 +353,12 @@ expect_refusal 'runBlockingTest is refused too' "$want_run" "$work/blocking-test
 expect_refusal 'a delay poll inside runBlocking is refused' "$want_run" "$work/blocking-poll"
 expect_pass 'a runBlocking handed to another thread passes' "$work/blocking-off-thread"
 expect_pass 'runBlocking in setup and assertion passes' "$work/blocking-setup"
+expect_refusal 'a wait through a store-bound property is refused' "$want_run" \
+  "$work/blocking-aliased"
+expect_refusal 'a binding split after its = is followed' "$want_run" \
+  "$work/blocking-aliased-split"
+expect_pass 'setup through a store-bound property passes' "$work/blocking-aliased-setup"
+expect_pass 'a container property is not the store' "$work/container-alias"
 expect_pass 'a commented-out wait passes' "$work/commented"
 
 if expect_pass 'a directory with no tests passes' "$work/empty"; then

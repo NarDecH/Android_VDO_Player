@@ -31,6 +31,10 @@
 # ordinary setup and stays allowed, as does one dispatched to another thread, which is the
 # shape `awaitStoredSettings` itself uses.
 #
+# A property bound from the store — `private val settings = AppContainer(context).settings`
+# — is the store under that name, and a wait through it is the same wait, so the names a
+# file binds are followed as well.
+#
 # Usage:
 #   bash .github/scripts/check-instrumented-waits.sh [dir]   # default app/src/androidTest
 #
@@ -56,6 +60,53 @@ store='\b(AppContainer|SettingsRepository|settingsDataStore)\b|container\.settin
 # `first()` returns what is there, `first { … }` waits for it to match.
 stored_wait='(first[[:space:]]*[({][[:space:]]*[^)[:space:]]|(filter|collect|delay)[[:space:]]*[({])'
 
+# The names a file binds to the store itself — `private val settings =
+# AppContainer(context).settings` — one record per declaration,
+# `<name> <tab> settings|container`. Only an initializer that *starts* with the store is
+# followed: a helper call that merely receives the store (`awaitStoredSettings(store) { … }`)
+# says nothing about what the name holds, and following it would refuse the fix this guard
+# points at. A name bound to the container is followed only as `<name>.settings`, so a wait
+# on anything else the container exposes stays an ordinary wait.
+store_bindings() {
+  awk '
+    function record(statement,   name, rest, init, held) {
+      if (!match(statement, /(val|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) return
+      name = substr(statement, RSTART, RLENGTH)
+      sub(/^(val|var)[ \t]+/, "", name)
+      rest = substr(statement, RSTART + RLENGTH)
+      if (!match(rest, /^[ \t]*(:[^=]*)?=[ \t]*/)) return
+      init = substr(rest, RSTART + RLENGTH)
+      if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore|container\.settings)([^A-Za-z0-9_]|$)/) return
+      if (init ~ /^AppContainer[ \t]*\(/) {
+        # The container is not the store; only what it holds is.
+        held = (init ~ /\.settings([^A-Za-z0-9_]|$)/ ? "settings" : "container")
+      } else {
+        held = "settings"
+      }
+      print name "\t" held
+    }
+    {
+      text = $0
+      sub(/^[ \t]*\/\/.*$/, "", text)
+      sub(/[ \t]\/\/.*$/, "", text)
+      if (text ~ /^[ \t]*$/) next
+      pending = (pending == "" ? text : pending " " text)
+      depth = 0
+      for (i = 1; i <= length(pending); i++) {
+        c = substr(pending, i, 1)
+        if (c == "(") depth++
+        else if (c == ")") depth--
+      }
+      tail = pending
+      sub(/[ \t]+$/, "", tail)
+      if (depth > 0 || substr(tail, length(tail), 1) == "=") next
+      record(pending)
+      pending = ""
+    }
+    END { if (pending != "") record(pending) }
+  ' "$1"
+}
+
 files=0
 offenders=0
 polled=0
@@ -66,6 +117,21 @@ while IFS= read -r -d '' path; do
 
   if ! grep -qE "$store" "$path"; then
     continue
+  fi
+
+  # A wait may name a property the file bound from the store rather than the store itself,
+  # so what the file binds is read before the blocks that might use it.
+  store_here=$store
+  bindings=$(store_bindings "$path")
+  if [[ -n $bindings ]]; then
+    settings_names=$(printf '%s\n' "$bindings" | awk -F '\t' '$2 == "settings" { print $1 }' | sort -u | tr '\n' '|')
+    container_names=$(printf '%s\n' "$bindings" | awk -F '\t' '$2 == "container" { print $1 }' | sort -u | tr '\n' '|')
+    if [[ -n $settings_names ]]; then
+      store_here="$store_here|\\b(${settings_names%|})\\b"
+    fi
+    if [[ -n $container_names ]]; then
+      store_here="$store_here|\\b(${container_names%|})\\.settings\\b"
+    fi
   fi
 
   # An import names the function without calling it, and a commented-out line is not
@@ -142,7 +208,7 @@ while IFS= read -r -d '' path; do
     [[ $dispatched == 1 ]] && continue
     # A block that does not reach the store has nothing to wait for, and a block that
     # writes or reads `first()` gives the composition its turn inside the window.
-    printf '%s\n' "$body" | grep -qE "$store" || continue
+    printf '%s\n' "$body" | grep -qE "$store_here" || continue
     printf '%s\n' "$body" | grep -qE "$stored_wait" || continue
     printf '%s:%s: waits inside runBlocking for a value the stored settings write\n' \
       "${path#"$root"/}" "$started"

@@ -215,7 +215,10 @@ Verification rules that apply to this repository:
   runs on, in any file that reaches the store (`AppContainer`, `SettingsRepository`,
   `settingsDataStore`, `container.settings`); a block dispatched elsewhere
   (`runBlocking(Dispatchers.IO)`) and one that only writes or reads `first()` — the value
-  stored now — stay allowed. `.github/scripts/test-check-instrumented-waits.sh` feeds it
+  stored now — stay allowed. A property bound from the store (`private val settings =
+  AppContainer(context).settings`) counts as the store, so a wait through it is refused
+  too; a name bound to the container itself counts only as `<name>.settings`.
+  `.github/scripts/test-check-instrumented-waits.sh` feeds it
   one fixture per rule, both steps run before the emulator in the
   `playback-on-an-emulator` job, and `./gradlew :app:check` runs the guard locally (a
   machine with no bash skips it and says so). The scripts are pinned to LF by
