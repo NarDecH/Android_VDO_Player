@@ -31,9 +31,10 @@
 # ordinary setup and stays allowed, as does one dispatched to another thread, which is the
 # shape `awaitStoredSettings` itself uses.
 #
-# A property bound from the store — `private val settings = AppContainer(context).settings`
-# — is the store under that name, and a wait through it is the same wait, so the names a
-# file binds are followed as well.
+# A property bound from the store — `private val settings = AppContainer(context).settings`,
+# or the same store built on first use with `by lazy { … }` — is the store under that
+# name, and a wait through it is the same wait, so the names a file binds are followed as
+# well, including the ones it inherits from a base class.
 #
 # Usage:
 #   bash .github/scripts/check-instrumented-waits.sh [dir]   # default app/src/androidTest
@@ -61,21 +62,88 @@ store='\b(AppContainer|SettingsRepository|settingsDataStore)\b|container\.settin
 stored_wait='(first[[:space:]]*[({][[:space:]]*[^)[:space:]]|(filter|collect|delay)[[:space:]]*[({])'
 
 # The names a file binds to the store itself — `private val settings =
-# AppContainer(context).settings` — one record per declaration,
-# `<name> <tab> settings|container`. Only an initializer that *starts* with the store is
-# followed: a helper call that merely receives the store (`awaitStoredSettings(store) { … }`)
-# says nothing about what the name holds, and following it would refuse the fix this guard
-# points at. A name bound to the container is followed only as `<name>.settings`, so a wait
-# on anything else the container exposes stays an ordinary wait.
+# AppContainer(context).settings`, or the same store built on first use,
+# `protected val settings: SettingsRepository by lazy { AppContainer(context).settings }` —
+# one record per binding: `<file> <tab> <name> <tab> settings|container`.
+#
+# Only an initializer that *starts* with the store is followed: a helper call that merely
+# receives the store (`awaitStoredSettings(store) { … }`) says nothing about what the name
+# holds, and following it would refuse the fix this guard points at. A name bound to the
+# container is followed only as `<name>.settings`, so a wait on anything else the container
+# exposes stays an ordinary wait.
+#
+# A test that inherits the property — `class SettingsEdgeTest : BaseSettingsTest()`, with
+# the binding in the base — names the store just as much, and its own file never mentions
+# the store at all, so supertypes are resolved by simple name across the whole tree. Simple
+# names only: two classes called the same in different packages are read as one, which at
+# worst refuses a wait in a file that already reaches the store.
 store_bindings() {
   awk '
+    # The supertypes of a class head, by simple name: `class A : B(), C {` binds the names
+    # A inherits from B and C.
+    function supers_of(cls, rest,   i, end, c, depth, list, parts, n, k, part, name) {
+      end = length(rest)
+      depth = 0
+      for (i = 1; i <= end; i++) {
+        c = substr(rest, i, 1)
+        if (c == ":" && depth <= 0 && substr(rest, i + 1, 1) != ":") break
+        if (c == "(" || c == "<") depth++
+        else if (c == ")" || c == ">") depth--
+      }
+      if (i > end) return
+      list = substr(rest, i + 1)
+      depth = 0
+      for (i = 1; i <= length(list); i++) {
+        c = substr(list, i, 1)
+        if (c == "{" && depth <= 0) break
+        if (c == "(" || c == "<") depth++
+        else if (c == ")" || c == ">") depth--
+      }
+      if (i <= length(list)) list = substr(list, 1, i - 1)
+      n = split(list, parts, ",")
+      for (k = 1; k <= n; k++) {
+        part = parts[k]
+        gsub(/^[ \t]+/, "", part)
+        gsub(/[ \t]+$/, "", part)
+        if (!match(part, /^[A-Za-z_][A-Za-z0-9_]*/)) continue
+        name = substr(part, RSTART, RLENGTH)
+        if (name == "by") continue
+        super_of[cls, ++super_count[cls]] = name
+        # The same edge the other way round, so a binding can be pushed down to the
+        # classes that inherit it rather than searched for upwards from each one.
+        sub_of[name, ++sub_count[name]] = cls
+      }
+    }
+
+    # A class head says which store-bound names the class inherits; the body says which
+    # names belong to it.
+    function record_class(statement,   head, name, rest) {
+      if (!match(statement, /(^|[ \t])((abstract|open|sealed|internal|private|protected|public|data|enum|annotation|expect|actual|value)[ \t]+)*(class|object)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) return 0
+      head = substr(statement, RSTART, RLENGTH)
+      name = head
+      sub(/^.*[ \t]/, "", name)
+      rest = substr(statement, RSTART + RLENGTH)
+      klass = name
+      declared[FILENAME, name] = 1
+      supers_of(name, rest)
+      return 1
+    }
+
     function record(statement,   name, rest, init, held) {
+      if (record_class(statement)) return
       if (!match(statement, /(val|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) return
       name = substr(statement, RSTART, RLENGTH)
       sub(/^(val|var)[ \t]+/, "", name)
       rest = substr(statement, RSTART + RLENGTH)
-      if (!match(rest, /^[ \t]*(:[^=]*)?=[ \t]*/)) return
-      init = substr(rest, RSTART + RLENGTH)
+      if (match(rest, /^[ \t]*(:[^=]*)?[ \t]*=[ \t]*/)) {
+        init = substr(rest, RSTART + RLENGTH)
+      } else if (match(rest, /^[ \t]*(:[^=]*)?[ \t]*by[ \t]+lazy([ \t]*\([^)]*\))?[ \t]*\{[ \t]*/)) {
+        # The same store, built on first use: `by lazy { … }` has no `=` to read, and a
+        # declaration that only reads an `=` initializer misses it.
+        init = substr(rest, RSTART + RLENGTH)
+      } else {
+        return
+      }
       if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore|container\.settings)([^A-Za-z0-9_]|$)/) return
       if (init ~ /^AppContainer[ \t]*\(/) {
         # The container is not the store; only what it holds is.
@@ -83,29 +151,92 @@ store_bindings() {
       } else {
         held = "settings"
       }
-      print name "\t" held
+      if (klass == "") bound[FILENAME, name] = held
+      else class_bound[klass, name] = held
     }
+
+    FNR == 1 { klass = "" }
+
     {
       text = $0
       sub(/^[ \t]*\/\/.*$/, "", text)
       sub(/[ \t]\/\/.*$/, "", text)
       if (text ~ /^[ \t]*$/) next
       pending = (pending == "" ? text : pending " " text)
-      depth = 0
+      parens = 0
+      braces = 0
       for (i = 1; i <= length(pending); i++) {
         c = substr(pending, i, 1)
-        if (c == "(") depth++
-        else if (c == ")") depth--
+        if (c == "(") parens++
+        else if (c == ")") parens--
+        else if (c == "{") braces++
+        else if (c == "}") braces--
       }
       tail = pending
       sub(/[ \t]+$/, "", tail)
-      if (depth > 0 || substr(tail, length(tail), 1) == "=") next
+      # A closing brace on its own ends the class body, so the next top-level declaration
+      # is not read as one of that class.
+      if (pending ~ /^[ \t]*}[ \t]*$/) klass = ""
+      continuing = (parens > 0 || substr(tail, length(tail), 1) == "=")
+      # `by lazy { … }` opens a block instead of an expression, so its body is joined until
+      # the block closes rather than stopping at the first line.
+      if (!continuing && braces > 0 && pending ~ /(val|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(:[^=]*)?[ \t]*by[ \t]+lazy/)
+        continuing = 1
+      if (continuing) next
       record(pending)
       pending = ""
     }
-    END { if (pending != "") record(pending) }
-  ' "$1"
+
+    END {
+      if (pending != "") record(pending)
+      # A name in a base class reaches every class below it, however many steps down, so
+      # each binding is pushed to the classes that extend it until nothing more is added.
+      do {
+        changed = 0
+        total = 0
+        for (key in class_bound) keys[++total] = key
+        for (i = 1; i <= total; i++) {
+          split(keys[i], parts, SUBSEP)
+          cls = parts[1]
+          name = parts[2]
+          for (j = 1; j <= sub_count[cls]; j++) {
+            child = sub_of[cls, j] SUBSEP name
+            if (!(child in class_bound)) {
+              class_bound[child] = class_bound[keys[i]]
+              changed = 1
+            }
+          }
+        }
+      } while (changed)
+
+      for (key in declared) {
+        split(key, parts, SUBSEP)
+        file = parts[1]
+        cls = parts[2]
+        for (binding in class_bound) {
+          split(binding, fields, SUBSEP)
+          if (fields[1] == cls) printf "%s\t%s\t%s\n", file, fields[2], class_bound[binding]
+        }
+      }
+      for (key in bound) {
+        split(key, parts, SUBSEP)
+        printf "%s\t%s\t%s\n", parts[1], parts[2], bound[key]
+      }
+    }
+  ' "$@"
 }
+
+# What each file holds the store under is read for the whole tree first: a test that
+# inherits the property names only its base class, and the base class may be another file.
+bindings_map=$(mktemp)
+trap 'rm -f "$bindings_map"' EXIT
+test_files=()
+while IFS= read -r -d '' path; do
+  test_files+=("$path")
+done < <(find "$target" -type f -name '*.kt' -print0)
+if [ "${#test_files[@]}" -gt 0 ]; then
+  store_bindings "${test_files[@]}" >"$bindings_map"
+fi
 
 files=0
 offenders=0
@@ -115,14 +246,16 @@ blocked=0
 while IFS= read -r -d '' path; do
   files=$((files + 1))
 
-  if ! grep -qE "$store" "$path"; then
+  # A wait may name a property the file bound from the store rather than the store itself,
+  # so what the file binds is read before the blocks that might use it. A subclass file
+  # never mentions the store, only the base class it inherits the name from, so it is read
+  # even when it holds no store of its own.
+  store_here=$store
+  bindings=$(awk -F '\t' -v file="$path" '$1 == file { print $2 "\t" $3 }' "$bindings_map")
+
+  if [[ -z $bindings ]] && ! grep -qE "$store" "$path"; then
     continue
   fi
-
-  # A wait may name a property the file bound from the store rather than the store itself,
-  # so what the file binds is read before the blocks that might use it.
-  store_here=$store
-  bindings=$(store_bindings "$path")
   if [[ -n $bindings ]]; then
     settings_names=$(printf '%s\n' "$bindings" | awk -F '\t' '$2 == "settings" { print $1 }' | sort -u | tr '\n' '|')
     container_names=$(printf '%s\n' "$bindings" | awk -F '\t' '$2 == "container" { print $1 }' | sort -u | tr '\n' '|')

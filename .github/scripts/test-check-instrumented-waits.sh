@@ -316,6 +316,122 @@ class PlaybackTest {
 }
 EOF
 
+# `by lazy { … }` builds the same store on first use, and it has no `=` for the reader to
+# follow: a declaration that only understands an `=` initializer reads this name as an
+# ordinary one. The type annotation is spelled out here because ktfmt leaves properties
+# of this shape that way.
+mkdir -p "$work/blocking-lazy"
+cat >"$work/blocking-lazy/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings: SettingsRepository by lazy { AppContainer(context).settings }
+
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# And the block ktfmt puts on its own lines: the initializer is inside braces that span
+# several lines, so the declaration has to be read to the closing brace, not to the `{`.
+mkdir -p "$work/blocking-lazy-split"
+cat >"$work/blocking-lazy-split/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings by lazy {
+        AppContainer(context).settings
+    }
+
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.filter { it.controlsEdge == ControlsEdge.LEFT }.first()
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# Setup and assertions through the lazy property stay allowed, so following the name does
+# not turn an ordinary test into a failure.
+mkdir -p "$work/lazy-setup"
+cat >"$work/lazy-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings by lazy { AppContainer(context).settings }
+
+    @Test
+    fun theChipStoresTheEdge() {
+        runBlocking { settings.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { settings.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
+# A base class is where a test usually gets its store, and the test file itself never names
+# the store at all: the rule has to resolve the supertype to see the wait for what it is.
+mkdir -p "$work/blocking-inherited"
+cat >"$work/blocking-inherited/BaseSettingsTest.kt" <<'EOF'
+abstract class BaseSettingsTest {
+    protected val settings: SettingsRepository by lazy { AppContainer(context).settings }
+}
+EOF
+cat >"$work/blocking-inherited/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest : BaseSettingsTest() {
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# An inherited property used for setup and assertion is still an ordinary test.
+mkdir -p "$work/inherited-setup"
+cat >"$work/inherited-setup/BaseSettingsTest.kt" <<'EOF'
+abstract class BaseSettingsTest {
+    protected val settings by lazy { AppContainer(context).settings }
+}
+EOF
+cat >"$work/inherited-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest : BaseSettingsTest() {
+    @Test
+    fun theChipStoresTheEdge() {
+        runBlocking { settings.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { settings.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
+# A lazy container is not a lazy store: waiting on anything it exposes except `.settings`
+# is an ordinary wait, and reading the whole name as the store would refuse it.
+mkdir -p "$work/lazy-container"
+cat >"$work/lazy-container/PlaybackTest.kt" <<'EOF'
+class PlaybackTest {
+    private val app by lazy { AppContainer(context) }
+
+    @Test
+    fun thePlayerStarts() {
+        val playing = runBlocking {
+            app.playback.state.first { it.isPlaying }
+        }
+        assertTrue(playing.isPlaying)
+    }
+}
+EOF
+
 # A commented-out wait is not a call. The filter that drops comments is easy to lose in
 # a rewrite of the guard, and losing it turns every explanation of this rule into a
 # failure.
@@ -359,6 +475,15 @@ expect_refusal 'a binding split after its = is followed' "$want_run" \
   "$work/blocking-aliased-split"
 expect_pass 'setup through a store-bound property passes' "$work/blocking-aliased-setup"
 expect_pass 'a container property is not the store' "$work/container-alias"
+expect_refusal 'a wait through a lazy store property is refused' "$want_run" \
+  "$work/blocking-lazy"
+expect_refusal 'a lazy binding split over its block is followed' "$want_run" \
+  "$work/blocking-lazy-split"
+expect_pass 'setup through a lazy store property passes' "$work/lazy-setup"
+expect_refusal 'a wait through a property inherited from a base class is refused' "$want_run" \
+  "$work/blocking-inherited"
+expect_pass 'setup through an inherited store property passes' "$work/inherited-setup"
+expect_pass 'a lazy container property is not the store' "$work/lazy-container"
 expect_pass 'a commented-out wait passes' "$work/commented"
 
 if expect_pass 'a directory with no tests passes' "$work/empty"; then
