@@ -74,9 +74,15 @@ stored_wait='(first[[:space:]]*[({][[:space:]]*[^)[:space:]]|(filter|collect|del
 #
 # A test that inherits the property — `class SettingsEdgeTest : BaseSettingsTest()`, with
 # the binding in the base — names the store just as much, and its own file never mentions
-# the store at all, so supertypes are resolved by simple name across the whole tree. Simple
-# names only: two classes called the same in different packages are read as one, which at
-# worst refuses a wait in a file that already reaches the store.
+# the store at all, so supertypes are resolved by simple name across the whole tree and each
+# binding is pushed down through every class below it, however many steps that is (base →
+# intermediate → test). Simple names only: two classes called the same in different packages
+# are read as one, which at worst refuses a wait in a file that already reaches the store.
+#
+# A name bound in a block is the store under another name too: `val s = settings` inside a
+# test body, or `val app = container` with the wait on `app.settings`. The alias is resolved
+# against the names above — including the inherited ones — so a wait that names only `s` is
+# still read as a wait on the store.
 store_bindings() {
   awk '
     # The supertypes of a class head, by simple name: `class A : B(), C {` binds the names
@@ -144,6 +150,18 @@ store_bindings() {
       } else {
         return
       }
+      # A local alias — `val s = settings` in a test body — holds the same store under a new
+      # name, and the block that waits through it names only `s`. What the copied name holds
+      # is known only after the whole tree is read, so the copy is kept here and resolved at
+      # the end; the literal store initializers below are recorded as bindings instead.
+      if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore)([^A-Za-z0-9_]|$)/) {
+        alias = init
+        sub(/[ \t]+$/, "", alias)
+        sub(/[};]+$/, "", alias)
+        sub(/[ \t]+$/, "", alias)
+        if (alias ~ /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/)
+          alias_init[FILENAME, name] = alias
+      }
       if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore|container\.settings)([^A-Za-z0-9_]|$)/) return
       if (init ~ /^AppContainer[ \t]*\(/) {
         # The container is not the store; only what it holds is.
@@ -209,18 +227,51 @@ store_bindings() {
         }
       } while (changed)
 
+      # What each file holds the store under: the properties it declares, and the ones the
+      # classes it declares inherit.
+      for (key in bound) {
+        split(key, parts, SUBSEP)
+        file_holds[parts[1], parts[2]] = bound[key]
+      }
       for (key in declared) {
         split(key, parts, SUBSEP)
         file = parts[1]
         cls = parts[2]
         for (binding in class_bound) {
           split(binding, fields, SUBSEP)
-          if (fields[1] == cls) printf "%s\t%s\t%s\n", file, fields[2], class_bound[binding]
+          if (fields[1] == cls) file_holds[file, fields[2]] = class_bound[binding]
         }
       }
-      for (key in bound) {
+
+      # A local alias is resolved against those names, and an alias of an alias is walked
+      # until nothing more is added: `val s = settings`, `val t = s`, `val app = container`.
+      do {
+        changed = 0
+        for (key in alias_init) {
+          split(key, parts, SUBSEP)
+          file = parts[1]
+          name = parts[2]
+          if ((file SUBSEP name) in file_holds) continue
+          alias = alias_init[key]
+          held = ""
+          if ((file SUBSEP alias) in file_holds) {
+            held = file_holds[file, alias]
+          } else if (match(alias, /^[A-Za-z_][A-Za-z0-9_]*\.settings$/)) {
+            # The container is not the store; only what it holds is.
+            base = substr(alias, 1, RLENGTH - length(".settings"))
+            if ((file SUBSEP base) in file_holds && file_holds[file, base] == "container")
+              held = "settings"
+          }
+          if (held != "") {
+            file_holds[file, name] = held
+            changed = 1
+          }
+        }
+      } while (changed)
+
+      for (key in file_holds) {
         split(key, parts, SUBSEP)
-        printf "%s\t%s\t%s\n", parts[1], parts[2], bound[key]
+        printf "%s\t%s\t%s\n", parts[1], parts[2], file_holds[key]
       }
     }
   ' "$@"

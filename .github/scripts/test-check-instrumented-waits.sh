@@ -432,6 +432,106 @@ class PlaybackTest {
 }
 EOF
 
+# The binding sits two classes up — base → intermediate → test — so pushing it down has to
+# keep going past the first hop: a loop that stops after one step leaves the test naming a
+# store it has no name for, and the wait walks past.
+mkdir -p "$work/blocking-inherited-twice"
+cat >"$work/blocking-inherited-twice/BaseSettingsTest.kt" <<'EOF'
+abstract class BaseSettingsTest {
+    protected val settings: SettingsRepository by lazy { AppContainer(context).settings }
+}
+EOF
+cat >"$work/blocking-inherited-twice/IntermediateSettingsTest.kt" <<'EOF'
+abstract class IntermediateSettingsTest : BaseSettingsTest()
+EOF
+cat >"$work/blocking-inherited-twice/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest : IntermediateSettingsTest() {
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            settings.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# A local alias binds the same store inside the test body — `val s = settings` — so the
+# block that waits names only `s`. Without following the alias the block looks like one in
+# a file that never names the store, which is the case this guard keeps missing.
+mkdir -p "$work/blocking-local-alias"
+cat >"$work/blocking-local-alias/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = settings
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            s.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# The same local alias used for setup and assertion leaves the composition nothing to wait
+# for, so following the name must not turn an ordinary test into a failure.
+mkdir -p "$work/local-alias-setup"
+cat >"$work/local-alias-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = settings
+        runBlocking { s.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { s.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
+# A local alias of the container holds the store only through `.settings`, so that is the
+# shape a wait has to use for the alias to make it a wait on the store.
+mkdir -p "$work/blocking-local-container-alias"
+cat >"$work/blocking-local-container-alias/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val container = AppContainer(context)
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val app = container
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            app.settings.settings.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# And the rest of what the container exposes stays an ordinary wait through that alias.
+mkdir -p "$work/local-container-alias"
+cat >"$work/local-container-alias/PlaybackTest.kt" <<'EOF'
+class PlaybackTest {
+    private val container = AppContainer(context)
+
+    @Test
+    fun thePlayerStarts() {
+        val app = container
+        val playing = runBlocking {
+            app.playback.state.first { it.isPlaying }
+        }
+        assertTrue(playing.isPlaying)
+    }
+}
+EOF
+
 # A commented-out wait is not a call. The filter that drops comments is easy to lose in
 # a rewrite of the guard, and losing it turns every explanation of this rule into a
 # failure.
@@ -484,6 +584,14 @@ expect_refusal 'a wait through a property inherited from a base class is refused
   "$work/blocking-inherited"
 expect_pass 'setup through an inherited store property passes' "$work/inherited-setup"
 expect_pass 'a lazy container property is not the store' "$work/lazy-container"
+expect_refusal 'a wait through a property two classes up is refused' "$want_run" \
+  "$work/blocking-inherited-twice"
+expect_refusal 'a wait through a local store alias is refused' "$want_run" \
+  "$work/blocking-local-alias"
+expect_pass 'setup through a local store alias passes' "$work/local-alias-setup"
+expect_refusal 'a wait through a local container alias is refused' "$want_run" \
+  "$work/blocking-local-container-alias"
+expect_pass 'a local container alias is not the store by itself' "$work/local-container-alias"
 expect_pass 'a commented-out wait passes' "$work/commented"
 
 if expect_pass 'a directory with no tests passes' "$work/empty"; then
