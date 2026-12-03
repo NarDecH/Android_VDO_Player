@@ -219,8 +219,8 @@ Verification rules that apply to this repository:
   AppContainer(context).settings`, or the same store deferred with `by lazy { … }`) counts
   as the store, so a wait through it is refused too, and so is one the test inherits from a
   base class — however many steps up that base is — and one written through a local alias
-  (`val s = settings`); a name bound to the container itself counts only as
-  `<name>.settings`.
+  (`val s = settings`, `val s = this.settings`, `val s = super.settings`); a name bound to
+  the container itself counts only as `<name>.settings`.
   `.github/scripts/test-check-instrumented-waits.sh` feeds it
   one fixture per rule, both steps run before the emulator in the
   `playback-on-an-emulator` job, and `./gradlew :app:check` runs the guard locally (a

@@ -82,7 +82,9 @@ stored_wait='(first[[:space:]]*[({][[:space:]]*[^)[:space:]]|(filter|collect|del
 # A name bound in a block is the store under another name too: `val s = settings` inside a
 # test body, or `val app = container` with the wait on `app.settings`. The alias is resolved
 # against the names above — including the inherited ones — so a wait that names only `s` is
-# still read as a wait on the store.
+# still read as a wait on the store. A qualified copy names the same property: `val s =
+# this.settings` and `val s = super.settings` are the copy a bare `settings` would be, so
+# the `this.`/`super.` prefix is dropped before the copy is resolved.
 store_bindings() {
   awk '
     # The supertypes of a class head, by simple name: `class A : B(), C {` binds the names
@@ -135,6 +137,14 @@ store_bindings() {
       return 1
     }
 
+    # `this.settings` and `super.settings` name the property a bare `settings` does, so the
+    # qualifier is dropped before the copy is resolved: left on, the base name is `this` or
+    # `super`, which no file ever binds, and the copy is dropped as naming nothing.
+    function unqualify(alias) {
+      while (alias ~ /^(this|super)[.]/) sub(/^(this|super)[.]/, "", alias)
+      return alias
+    }
+
     function record(statement,   name, rest, init, held) {
       if (record_class(statement)) return
       if (!match(statement, /(val|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) return
@@ -159,6 +169,7 @@ store_bindings() {
         sub(/[ \t]+$/, "", alias)
         sub(/[};]+$/, "", alias)
         sub(/[ \t]+$/, "", alias)
+        alias = unqualify(alias)
         if (alias ~ /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/)
           alias_init[FILENAME, name] = alias
       }

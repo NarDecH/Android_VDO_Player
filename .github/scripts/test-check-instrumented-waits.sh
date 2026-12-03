@@ -532,6 +532,87 @@ class PlaybackTest {
 }
 EOF
 
+# `this.settings` names the property the class declares itself, so a copy of it is the same
+# store under a new name; resolved by its literal text the base name is `this`, which no
+# file binds, and the wait behind the alias goes unread.
+mkdir -p "$work/blocking-this-alias"
+cat >"$work/blocking-this-alias/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = this.settings
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            s.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# `super.settings` is the inherited property under the same name, so the copy names anything
+# only once the qualifier is dropped and the base class's binding has been pushed down.
+mkdir -p "$work/blocking-super-alias"
+cat >"$work/blocking-super-alias/BaseSettingsTest.kt" <<'EOF'
+abstract class BaseSettingsTest {
+    protected val settings: SettingsRepository by lazy { AppContainer(context).settings }
+}
+EOF
+cat >"$work/blocking-super-alias/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest : BaseSettingsTest() {
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = super.settings
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            s.first { it.controlsEdge == ControlsEdge.LEFT }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# The same qualified copies used for setup and assertion leave the composition nothing to
+# wait for, so dropping the qualifier must not turn an ordinary test into a failure.
+mkdir -p "$work/this-alias-setup"
+cat >"$work/this-alias-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val settings = AppContainer(context).settings
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = this.settings
+        runBlocking { s.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { s.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
+mkdir -p "$work/super-alias-setup"
+cat >"$work/super-alias-setup/BaseSettingsTest.kt" <<'EOF'
+abstract class BaseSettingsTest {
+    protected val settings: SettingsRepository by lazy { AppContainer(context).settings }
+}
+EOF
+cat >"$work/super-alias-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest : BaseSettingsTest() {
+    @Test
+    fun theChipStoresTheEdge() {
+        val s = super.settings
+        runBlocking { s.setControlsEdge(ControlsEdge.BOTTOM) }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { s.first() }
+        assertEquals(ControlsEdge.LEFT, stored.controlsEdge)
+    }
+}
+EOF
+
 # A commented-out wait is not a call. The filter that drops comments is easy to lose in
 # a rewrite of the guard, and losing it turns every explanation of this rule into a
 # failure.
@@ -592,6 +673,12 @@ expect_pass 'setup through a local store alias passes' "$work/local-alias-setup"
 expect_refusal 'a wait through a local container alias is refused' "$want_run" \
   "$work/blocking-local-container-alias"
 expect_pass 'a local container alias is not the store by itself' "$work/local-container-alias"
+expect_refusal 'a wait through a this-qualified alias is refused' "$want_run" \
+  "$work/blocking-this-alias"
+expect_refusal 'a wait through a super-qualified alias is refused' "$want_run" \
+  "$work/blocking-super-alias"
+expect_pass 'setup through a this-qualified alias passes' "$work/this-alias-setup"
+expect_pass 'setup through a super-qualified alias passes' "$work/super-alias-setup"
 expect_pass 'a commented-out wait passes' "$work/commented"
 
 if expect_pass 'a directory with no tests passes' "$work/empty"; then
