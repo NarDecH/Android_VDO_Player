@@ -616,6 +616,121 @@ class SettingsEdgeTest : BaseSettingsTest() {
 }
 EOF
 
+# The store reached through a receiver rather than written bare: `context.settingsDataStore`
+# is the preferences DataStore itself, so `d.data.first { … }` waits for the same write the
+# tap handed the composition. A rule that only follows an initializer *starting* with the
+# store reads this file as one that never names it.
+mkdir -p "$work/blocking-store-receiver"
+cat >"$work/blocking-store-receiver/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val d = context.settingsDataStore
+
+    @Test
+    fun theChipStoresTheEdge() {
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            d.data.first { it[controlsEdgeKey] == ControlsEdge.LEFT.name }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# Setup and assertion through that name stay allowed, so following it does not turn an
+# ordinary test into a failure.
+mkdir -p "$work/store-receiver-setup"
+cat >"$work/store-receiver-setup/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val d = context.settingsDataStore
+
+    @Test
+    fun theChipStoresTheEdge() {
+        runBlocking { d.edit { it[controlsEdgeKey] = ControlsEdge.BOTTOM.name } }
+        compose.onNodeWithText("Left").performClick()
+        compose.waitForIdle()
+        val stored = runBlocking { d.data.first() }
+        assertEquals(ControlsEdge.LEFT.name, stored[controlsEdgeKey])
+    }
+}
+EOF
+
+# A copy of that name is the store again, so the alias chain is walked to its end rather
+# than one hop from the literal store.
+mkdir -p "$work/blocking-store-chain"
+cat >"$work/blocking-store-chain/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val store = context.settingsDataStore
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val data = store
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            data.data.first { it[controlsEdgeKey] == ControlsEdge.LEFT.name }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# And the store's own flow, copied out: `val prefs = d.data` waits where `d.data` does.
+mkdir -p "$work/blocking-store-flow"
+cat >"$work/blocking-store-flow/SettingsEdgeTest.kt" <<'EOF'
+class SettingsEdgeTest {
+    private val d = context.settingsDataStore
+
+    @Test
+    fun theChipStoresTheEdge() {
+        val prefs = d.data
+        compose.onNodeWithText("Left").performClick()
+        val stored = runBlocking {
+            prefs.first { it[controlsEdgeKey] == ControlsEdge.LEFT.name }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# A DataStore that is not the stored settings is not this rule's business: following the
+# receiver's store name as such would refuse a wait the guard has no complaint about.
+mkdir -p "$work/store-other"
+cat >"$work/store-other/CacheTest.kt" <<'EOF'
+class CacheTest {
+    private val d = context.cacheDataStore
+
+    @Test
+    fun theCacheLands() {
+        runBlocking { d.edit { it[cacheKey] = 1 } }
+        val stored = runBlocking {
+            d.data.first { it[cacheKey] != null }
+        }
+        assertNotNull(stored)
+    }
+}
+EOF
+
+# Production reaches the DataStore the same way, and there the same block is an ANR.
+mkdir -p "$work/production-store-receiver"
+cat >"$work/production-store-receiver/SettingsViewModel.kt" <<'EOF'
+class SettingsViewModel(private val context: Context) {
+    private val d = context.settingsDataStore
+
+    fun edgeNow(): Preferences? = runBlocking {
+        d.data.first { it[controlsEdgeKey] == ControlsEdge.LEFT.name }
+    }
+}
+EOF
+
+# Reading the value stored now through the same name is ordinary setup, in the app too.
+mkdir -p "$work/production-store-read"
+cat >"$work/production-store-read/SettingsReader.kt" <<'EOF'
+class SettingsReader(private val context: Context) {
+    private val d = context.settingsDataStore
+
+    fun edgeNow(): Preferences? = runBlocking { d.data.first() }
+}
+EOF
+
 # A commented-out wait is not a call. The filter that drops comments is easy to lose in
 # a rewrite of the guard, and losing it turns every explanation of this rule into a
 # failure.
@@ -731,6 +846,17 @@ expect_refusal 'a wait through a super-qualified alias is refused' "$want_run" \
   "$work/blocking-super-alias"
 expect_pass 'setup through a this-qualified alias passes' "$work/this-alias-setup"
 expect_pass 'setup through a super-qualified alias passes' "$work/super-alias-setup"
+expect_refusal 'a wait through a store bound from a receiver is refused' "$want_run" \
+  "$work/blocking-store-receiver"
+expect_pass 'setup through a store bound from a receiver passes' "$work/store-receiver-setup"
+expect_refusal 'a copy of a receiver-bound store is followed' "$want_run" \
+  "$work/blocking-store-chain"
+expect_refusal 'a copy of the store flow is followed' "$want_run" "$work/blocking-store-flow"
+expect_pass 'a DataStore that is not the settings passes' "$work/store-other"
+expect_refusal 'a receiver-bound store wait in the app is refused' "$want_production" \
+  --production "$work/production-store-receiver"
+expect_pass 'reading through a receiver-bound store in the app passes' --production \
+  "$work/production-store-read"
 expect_refusal 'a runBlocking wait in production code is refused' "$want_production" \
   --production "$work/production-blocking"
 expect_refusal 'a dispatched runBlocking wait is refused in production too' "$want_production" \

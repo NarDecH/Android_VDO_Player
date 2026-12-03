@@ -220,7 +220,10 @@ Verification rules that apply to this repository:
   as the store, so a wait through it is refused too, and so is one the test inherits from a
   base class — however many steps up that base is — and one written through a local alias
   (`val s = settings`, `val s = this.settings`, `val s = super.settings`); a name bound to
-  the container itself counts only as `<name>.settings`. The app itself is covered too
+  the container itself counts only as `<name>.settings`. The store is followed through a
+  receiver too: `val d = context.settingsDataStore` holds the preferences DataStore, so
+  `runBlocking { d.data.first { … } }` is refused exactly as `settingsDataStore.data` is,
+  and a copy of a copy (`val f = d.data`) is walked to the end of the chain. The app itself is covered too
   (`--production`, `app/src/main`), where the same wait is an ANR rather than a flaky test:
   there the `runBlocking` rule is absolute — a block handed to `Dispatchers.IO` still parks
   the caller — and a property or constructor parameter whose type is `SettingsRepository`,

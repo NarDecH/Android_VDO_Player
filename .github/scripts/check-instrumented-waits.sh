@@ -34,7 +34,9 @@
 # A property bound from the store — `private val settings = AppContainer(context).settings`,
 # or the same store built on first use with `by lazy { … }` — is the store under that
 # name, and a wait through it is the same wait, so the names a file binds are followed as
-# well, including the ones it inherits from a base class.
+# well, including the ones it inherits from a base class. The same goes for a name bound
+# through a receiver, `private val d = context.settingsDataStore`, and for a copy of a copy
+# of one (`val f = d.data`): an alias is resolved however many names away the store is.
 #
 # The app itself has no test rule to hand the wait to, so the same shape there is an ANR
 # rather than a flaky test: the `runBlocking` parks whatever thread called it — a click, a
@@ -188,7 +190,7 @@ store_bindings() {
       }
     }
 
-    function record(statement,   name, rest, init, held) {
+    function record(statement,   name, rest, init, held, shape, tail) {
       if (record_class(statement)) return
       # A parameter list — `fun load(settings: SettingsRepository)` — binds the name for the
       # whole file, which is as precise as this reader gets.
@@ -206,26 +208,42 @@ store_bindings() {
       } else {
         return
       }
+      # What the initializer leaves behind — a `;`, the closing brace of a `by lazy` block —
+      # is not part of what the name holds, and a qualified copy names the property a bare
+      # one would, so both are settled before the initializer is read.
+      shape = init
+      sub(/[ \t]+$/, "", shape)
+      sub(/[};]+$/, "", shape)
+      sub(/[ \t]+$/, "", shape)
+      shape = unqualify(shape)
+
+      # The store arrives through a receiver as often as it is spelled bare: `private val d =
+      # context.settingsDataStore` holds the preferences DataStore under the name `d`, and
+      # `runBlocking { d.data.first { … } }` waits for exactly what the store waits for. What
+      # the name holds is the last segment of the initializer, which decides on its own — the
+      # receiver says nothing (`val c = context` is not the store), and neither does a helper
+      # that merely receives it.
+      held = ""
+      if (shape ~ /^AppContainer[ \t]*\(/) {
+        # The container is not the store; only what it holds is.
+        held = (shape ~ /[.]settings([^A-Za-z0-9_]|$)/ ? "settings" : "container")
+      } else if (shape ~ /^(SettingsRepository|settingsDataStore)([^A-Za-z0-9_]|$)/) {
+        held = "settings"
+      } else {
+        tail = shape
+        sub(/^.*[.]/, "", tail)
+        if (tail ~ /^(SettingsRepository|settingsDataStore)$/) held = "settings"
+        else if (tail == "AppContainer") held = "container"
+        else if (shape ~ /^container[.]settings([^A-Za-z0-9_]|$)/) held = "settings"
+      }
+
       # A local alias — `val s = settings` in a test body — holds the same store under a new
       # name, and the block that waits through it names only `s`. What the copied name holds
-      # is known only after the whole tree is read, so the copy is kept here and resolved at
-      # the end; the literal store initializers below are recorded as bindings instead.
-      if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore)([^A-Za-z0-9_]|$)/) {
-        alias = init
-        sub(/[ \t]+$/, "", alias)
-        sub(/[};]+$/, "", alias)
-        sub(/[ \t]+$/, "", alias)
-        alias = unqualify(alias)
-        if (alias ~ /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/)
-          alias_init[FILENAME, name] = alias
-      }
-      if (init !~ /^(AppContainer|SettingsRepository|settingsDataStore|container\.settings)([^A-Za-z0-9_]|$)/) return
-      if (init ~ /^AppContainer[ \t]*\(/) {
-        # The container is not the store; only what it holds is.
-        held = (init ~ /\.settings([^A-Za-z0-9_]|$)/ ? "settings" : "container")
-      } else {
-        held = "settings"
-      }
+      # is known only after the whole tree is read, since the copy may be another copy, so it
+      # is kept here and resolved at the end.
+      if (held == "" && shape ~ /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/)
+        alias_init[FILENAME, name] = shape
+      if (held == "") return
       if (klass == "") bound[FILENAME, name] = held
       else class_bound[klass, name] = held
     }
@@ -313,10 +331,18 @@ store_bindings() {
           held = ""
           if ((file SUBSEP alias) in file_holds) {
             held = file_holds[file, alias]
-          } else if (match(alias, /^[A-Za-z_][A-Za-z0-9_]*\.settings$/)) {
+          } else if (alias ~ /^[A-Za-z_][A-Za-z0-9_]*[.]settings$/) {
             # The container is not the store; only what it holds is.
-            base = substr(alias, 1, RLENGTH - length(".settings"))
+            base = alias
+            sub(/[.]settings$/, "", base)
             if ((file SUBSEP base) in file_holds && file_holds[file, base] == "container")
+              held = "settings"
+          } else if (alias ~ /^[A-Za-z_][A-Za-z0-9_]*[.]data$/) {
+            # `val prefs = d.data` is the flow the store publishes, so it waits where the
+            # store does — one more name between the receiver and the block.
+            base = alias
+            sub(/[.]data$/, "", base)
+            if ((file SUBSEP base) in file_holds && file_holds[file, base] == "settings")
               held = "settings"
           }
           if (held != "") {
