@@ -29,33 +29,36 @@ fail() {
   failures=$((failures + 1))
 }
 
-# run <dir>; leaves the combined output in $output and returns the script's status.
+# run <guard args…>; leaves the combined output in $output and returns the script's status.
 run() {
   local status=0
-  output=$(bash "$script" "$1" 2>&1) || status=$?
+  output=$(bash "$script" "$@" 2>&1) || status=$?
   return $status
 }
 
-expect_pass() { # <label> <dir>
-  if run "$2"; then
-    pass "$1"
+expect_pass() { # <label> <guard args…>
+  local label=$1
+  shift
+  if run "$@"; then
+    pass "$label"
     return 0
   fi
-  fail "$1 — expected a pass, got a failure" "$output"
+  fail "$label — expected a pass, got a failure" "$output"
   return 1
 }
 
-expect_refusal() { # <label> <expected message> <dir>
-  local want=$2
-  if run "$3"; then
-    fail "$1 — expected a failure, got exit 0" "$output"
+expect_refusal() { # <label> <expected message> <guard args…>
+  local label=$1 want=$2
+  shift 2
+  if run "$@"; then
+    fail "$label — expected a failure, got exit 0" "$output"
     return 1
   fi
   if [[ $output != *"$want"* ]]; then
-    fail "$1 — failed for the wrong reason, wanted '$want'" "$output"
+    fail "$label — failed for the wrong reason, wanted '$want'" "$output"
     return 1
   fi
-  pass "$1"
+  pass "$label"
 }
 
 # The shape that cost 1.5.5 a CI run: a screen driven by the stored settings, polled
@@ -632,11 +635,60 @@ class SettingsEdgeTest {
 }
 EOF
 
+# Production code gets the same `runBlocking`, and there the cost is an ANR: the block parks
+# whatever thread called it — usually the main thread a click just used — until DataStore
+# answers. The repository is injected rather than built here, so the name is read from its
+# type: a rule that only followed `= SettingsRepository(context)` would miss every
+# ViewModel in this app.
+mkdir -p "$work/production-blocking"
+cat >"$work/production-blocking/SettingsViewModel.kt" <<'EOF'
+class SettingsViewModel(private val settings: SettingsRepository) {
+    fun edgeNow(): AppSettings? = runBlocking {
+        settings.first { it.controlsEdge != null }
+    }
+}
+EOF
+
+# Handing the block to another dispatcher does not remove the ANR: the caller still parks,
+# so production refuses this shape too — the exception a test file gets does not travel.
+mkdir -p "$work/production-dispatched"
+cat >"$work/production-dispatched/SettingsViewModel.kt" <<'EOF'
+class SettingsViewModel(private val settings: SettingsRepository) {
+    fun edgeNow(): AppSettings? = runBlocking(Dispatchers.IO) {
+        settings.first { it.controlsEdge != null }
+    }
+}
+EOF
+
+# Writing, and reading the value stored now, leave nothing to wait for, so they stay allowed
+# in production as they do in a test.
+mkdir -p "$work/production-setup"
+cat >"$work/production-setup/SettingsWriter.kt" <<'EOF'
+class SettingsWriter(private val settings: SettingsRepository) {
+    fun store(edge: ControlsEdge) = runBlocking { settings.setControlsEdge(edge) }
+
+    fun current(): AppSettings? = runBlocking { settings.first() }
+}
+EOF
+
+# A `runBlocking` that waits for something else — the log flush waits on a Deferred — is not
+# this rule's business, and refusing it would make the guard something to work around.
+mkdir -p "$work/production-other-wait"
+cat >"$work/production-other-wait/LogFileWriter.kt" <<'EOF'
+class LogFileWriter {
+    fun flushBlocking(timeoutMillis: Long = 2_000) {
+        val done = CompletableDeferred<Unit>()
+        runBlocking { withTimeoutOrNull(timeoutMillis) { done.await() } }
+    }
+}
+EOF
+
 # Nothing to read is a pass that says so, not a crash.
 mkdir -p "$work/empty"
 
 want='waits with compose.waitUntil on a test that reads the stored settings'
 want_run='waits inside runBlocking for a value the stored settings write'
+want_production='waits inside runBlocking on the stored settings, which blocks the caller'
 
 expect_refusal 'a store-backed waitUntil is refused' "$want" "$work/polled"
 expect_refusal 'the store is recognised through the repository' "$want" \
@@ -679,6 +731,13 @@ expect_refusal 'a wait through a super-qualified alias is refused' "$want_run" \
   "$work/blocking-super-alias"
 expect_pass 'setup through a this-qualified alias passes' "$work/this-alias-setup"
 expect_pass 'setup through a super-qualified alias passes' "$work/super-alias-setup"
+expect_refusal 'a runBlocking wait in production code is refused' "$want_production" \
+  --production "$work/production-blocking"
+expect_refusal 'a dispatched runBlocking wait is refused in production too' "$want_production" \
+  --production "$work/production-dispatched"
+expect_pass 'a production write and a first() read pass' --production "$work/production-setup"
+expect_pass 'a production runBlocking on something else passes' --production \
+  "$work/production-other-wait"
 expect_pass 'a commented-out wait passes' "$work/commented"
 
 if expect_pass 'a directory with no tests passes' "$work/empty"; then
@@ -687,12 +746,18 @@ if expect_pass 'a directory with no tests passes' "$work/empty"; then
   fi
 fi
 
-# The repository's own tests are the case this exists for, so they are run too: a
-# fixture suite that passes while the real tree fails would be worse than none.
+# The repository's own sources are the case this exists for, so they are run too: a fixture
+# suite that passes while the real tree fails would be worse than none.
 if run "$root/app/src/androidTest"; then
   pass "the repository's instrumented tests pass"
 else
   fail "the repository's instrumented tests pass" "$output"
+fi
+
+if run --production "$root/app/src/main"; then
+  pass "the repository's production sources pass"
+else
+  fail "the repository's production sources pass" "$output"
 fi
 
 if ((failures)); then

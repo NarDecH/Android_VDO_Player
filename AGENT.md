@@ -220,7 +220,12 @@ Verification rules that apply to this repository:
   as the store, so a wait through it is refused too, and so is one the test inherits from a
   base class — however many steps up that base is — and one written through a local alias
   (`val s = settings`, `val s = this.settings`, `val s = super.settings`); a name bound to
-  the container itself counts only as `<name>.settings`.
+  the container itself counts only as `<name>.settings`. The app itself is covered too
+  (`--production`, `app/src/main`), where the same wait is an ANR rather than a flaky test:
+  there the `runBlocking` rule is absolute — a block handed to `Dispatchers.IO` still parks
+  the caller — and a property or constructor parameter whose type is `SettingsRepository`,
+  `AppContainer` or `DataStore<Preferences>` counts as the store, since production code is
+  handed the repository rather than building it.
   `.github/scripts/test-check-instrumented-waits.sh` feeds it
   one fixture per rule, both steps run before the emulator in the
   `playback-on-an-emulator` job, and `./gradlew :app:check` runs the guard locally (a

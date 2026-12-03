@@ -191,10 +191,12 @@ fun bashOnPath(): String? {
  * is the thread that write has to resume on, so waiting that way starves the write and
  * times out on a value that was never stored — 1.5.5's control-bar test did exactly
  * that and read as a broken settings screen. A `runBlocking` that waits parks the same
- * thread, so the guard refuses that shape too. The guard in
- * `.github/scripts/check-instrumented-waits.sh` refuses the pattern, and it is wired to
- * `check` so a local build fails on the commit that introduced it rather than on an
- * emulator run forty minutes later.
+ * thread, so the guard refuses that shape too. The app is covered by the same guard in
+ * `--production` mode: there the wait parks whatever thread called it until DataStore
+ * answers, which is an ANR, so it is refused even when the block is dispatched elsewhere.
+ * The guard in `.github/scripts/check-instrumented-waits.sh` refuses both patterns, and it
+ * is wired to `check` so a local build fails on the commit that introduced it rather than
+ * on an emulator run forty minutes later.
  *
  * The guard's own self-test (test-check-instrumented-waits.sh) stays in CI: it proves the
  * rules still fire, which is not this module's business on every build. A machine with no
@@ -204,32 +206,41 @@ val instrumentedWaitGuard = rootProject.layout.projectDirectory
     .file(".github/scripts/check-instrumented-waits.sh")
 val bash = bashOnPath()
 
+/** One guard, two trees: the instrumented tests and the app itself. */
+val waitGuards =
+    listOf(
+        Triple("checkInstrumentedWaits", "src/androidTest", listOf("src/androidTest")),
+        Triple("checkProductionSettingsWaits", "src/main", listOf("--production", "src/main")),
+    )
+val waitGuardDescription = "Refuses a wait on the stored settings that blocks the thread it runs on."
+
 if (bash != null) {
-    tasks.register<Exec>("checkInstrumentedWaits") {
-        group = "verification"
-        description =
-            "Refuses an instrumented test that waits on the stored settings from the test thread."
+    for ((taskName, tree, args) in waitGuards) {
+        tasks.register<Exec>(taskName) {
+            group = "verification"
+            description = waitGuardDescription
 
-        inputs.files(fileTree("src/androidTest") { include("**/*.kt") })
-            .withPropertyName("instrumentedSources")
-        inputs.file(instrumentedWaitGuard).withPropertyName("guard")
+            inputs.files(fileTree(tree) { include("**/*.kt") }).withPropertyName("sources")
+            inputs.file(instrumentedWaitGuard).withPropertyName("guard")
 
-        workingDir(projectDir)
-        commandLine(bash, instrumentedWaitGuard.asFile.absolutePath, "src/androidTest")
+            workingDir(projectDir)
+            commandLine(listOf(bash, instrumentedWaitGuard.asFile.absolutePath) + args)
+        }
     }
 } else {
-    tasks.register("checkInstrumentedWaits") {
-        group = "verification"
-        description =
-            "Refuses an instrumented test that waits on the stored settings from the test thread."
+    for (guard in waitGuards) {
+        tasks.register(guard.first) {
+            group = "verification"
+            description = waitGuardDescription
 
-        doLast {
-            logger.warn(
-                "checkInstrumentedWaits skipped: no bash on PATH. The guard is a shell " +
-                    "script and CI runs it on every push.",
-            )
+            doLast {
+                logger.warn(
+                    "${guard.first} skipped: no bash on PATH. The guard is a shell " +
+                        "script and CI runs it on every push.",
+                )
+            }
         }
     }
 }
 
-tasks.named("check") { dependsOn("checkInstrumentedWaits") }
+tasks.named("check") { dependsOn(waitGuards.map { it.first }) }

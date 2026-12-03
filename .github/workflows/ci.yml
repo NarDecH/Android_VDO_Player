@@ -199,6 +199,12 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-instrumented-waits.sh
 
+      # The same shape in the app is an ANR rather than a flaky test: a `runBlocking` there
+      # parks the thread that called it — usually the main thread — until DataStore answers.
+      - name: Check production code does not block on the stored settings
+        shell: bash
+        run: bash .github/scripts/check-instrumented-waits.sh --production
+
       # The runner decides what this job says, and it cannot be run anywhere but on a
       # device: the stub test runs it against a `gradlew` that writes the report a round
       # would leave behind and an `adb` that answers like a device, so the rounds, the

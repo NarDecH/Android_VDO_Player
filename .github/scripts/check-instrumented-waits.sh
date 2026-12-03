@@ -36,26 +36,47 @@
 # name, and a wait through it is the same wait, so the names a file binds are followed as
 # well, including the ones it inherits from a base class.
 #
+# The app itself has no test rule to hand the wait to, so the same shape there is an ANR
+# rather than a flaky test: the `runBlocking` parks whatever thread called it — a click, a
+# composition, an application start — until the store answers, and the store needs that
+# thread back to finish. `--production` (default app/src/main) therefore refuses the wait
+# absolutely: dispatching the block elsewhere still parks the caller, so
+# `runBlocking(Dispatchers.IO)` is refused there too, which is the exception a test file
+# gets. Collect the flow where it is shown instead, or launch the work in a scope and
+# return.
+#
 # Usage:
-#   bash .github/scripts/check-instrumented-waits.sh [dir]   # default app/src/androidTest
+#   bash .github/scripts/check-instrumented-waits.sh [dir]               # androidTest
+#   bash .github/scripts/check-instrumented-waits.sh --production [dir]  # app/src/main
 #
 # The self-test beside this file (test-check-instrumented-waits.sh) feeds the script one
 # fixture per rule, so a rule that stops firing is a failing job rather than a quiet one.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-target=${1:-$root/app/src/androidTest}
+
+mode=test
+case ${1:-} in
+  --production) mode=production; shift ;;
+esac
+
+if [[ $mode == production ]]; then
+  target=${1:-$root/app/src/main}
+else
+  target=${1:-$root/app/src/androidTest}
+fi
 
 if [[ ! -d $target ]]; then
-  printf 'no instrumented test directory at %s\n' "$target" >&2
+  printf 'no %s source directory at %s\n' "$mode" "$target" >&2
   exit 1
 fi
 
 # The wait family. `waitForIdle` and the main clock are deliberately absent: neither
 # runs a condition of the test's own, so neither can hold the thread a write needs.
 waits='\b(waitUntil|waitUntilExactlyOneExists|waitUntilAtLeastOneExists|waitUntilDoesNotExist|waitUntilNodeCount)[[:space:]]*[({]'
-# The ways a test gets hold of the real, stored settings — as opposed to a settings
-# value passed in as a parameter, which says nothing about where it came from.
+# The ways a file gets hold of the real, stored settings. A property or parameter whose
+# type is the store is followed as well (see record_typed below): production code is handed
+# the repository rather than building it, and the wait looks the same either way.
 store='\b(AppContainer|SettingsRepository|settingsDataStore)\b|container\.settings'
 # The suspending calls that wait for a value, as opposed to reading the one stored now:
 # `first()` returns what is there, `first { … }` waits for it to match.
@@ -134,6 +155,9 @@ store_bindings() {
       klass = name
       declared[FILENAME, name] = 1
       supers_of(name, rest)
+      # The properties in the head — `class Vm(private val settings: SettingsRepository)` —
+      # belong to this class, and nothing else in the file initializes them.
+      record_typed(statement, name)
       return 1
     }
 
@@ -145,8 +169,30 @@ store_bindings() {
       return alias
     }
 
+    # A name the file is handed rather than initializes — a constructor property
+    # (`class SettingsViewModel(private val settings: SettingsRepository)`) or a parameter
+    # (`fun load(settings: SettingsRepository)`) — is the store under that name too, and
+    # production code is usually built this way rather than by constructing the repository
+    # itself. The type says what the name holds, which is what the waiting block needs.
+    function record_typed(text, cls,   pattern, rest, seen, name, type_of) {
+      pattern = "[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*(SettingsRepository|AppContainer|DataStore[ \t]*<[ \t]*Preferences[ \t]*>)"
+      rest = text
+      while (match(rest, pattern)) {
+        seen = substr(rest, RSTART, RLENGTH)
+        name = seen
+        sub(/[ \t]*:.*$/, "", name)
+        type_of = (seen ~ /:[ \t]*AppContainer/ ? "container" : "settings")
+        if (cls == "") bound[FILENAME, name] = type_of
+        else class_bound[cls, name] = type_of
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+
     function record(statement,   name, rest, init, held) {
       if (record_class(statement)) return
+      # A parameter list — `fun load(settings: SettingsRepository)` — binds the name for the
+      # whole file, which is as precise as this reader gets.
+      record_typed(statement, "")
       if (!match(statement, /(val|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) return
       name = substr(statement, RSTART, RLENGTH)
       sub(/^(val|var)[ \t]+/, "", name)
@@ -304,6 +350,7 @@ files=0
 offenders=0
 polled=0
 blocked=0
+blocked_production=0
 
 while IFS= read -r -d '' path; do
   files=$((files + 1))
@@ -330,15 +377,18 @@ while IFS= read -r -d '' path; do
   fi
 
   # An import names the function without calling it, and a commented-out line is not
-  # code; both are skipped so the rule reports what the compiler would run.
-  hits=$(grep -nE "$waits" "$path" | grep -vE '^[0-9]+:[[:space:]]*(//|import )' || true)
-  while IFS= read -r hit; do
-    [[ -n $hit ]] || continue
-    printf '%s:%s: waits with compose.waitUntil on a test that reads the stored settings\n' \
-      "${path#"$root"/}" "${hit%%:*}"
-    polled=1
-    offenders=$((offenders + 1))
-  done <<<"$hits"
+  # code; both are skipped so the rule reports what the compiler would run. The wait family
+  # is a test API, so in the app only the `runBlocking` rule applies.
+  if [[ $mode != production ]]; then
+    hits=$(grep -nE "$waits" "$path" | grep -vE '^[0-9]+:[[:space:]]*(//|import )' || true)
+    while IFS= read -r hit; do
+      [[ -n $hit ]] || continue
+      printf '%s:%s: waits with compose.waitUntil on a test that reads the stored settings\n' \
+        "${path#"$root"/}" "${hit%%:*}"
+      polled=1
+      offenders=$((offenders + 1))
+    done <<<"$hits"
+  fi
 
   # The second shape, one record per call: `<line> <tab> <off the test thread?> <tab>
   # <the block on one line>`. Braces are counted rather than pattern-matched, so a
@@ -398,22 +448,31 @@ while IFS= read -r -d '' path; do
 
   while IFS=$'\t' read -r started dispatched body; do
     [[ -n $started ]] || continue
-    # Handed to another thread — `runBlocking(Dispatchers.IO) { … }`, the shape the
-    # helper itself uses — it cannot starve the thread the composition runs on.
-    [[ $dispatched == 1 ]] && continue
+    # In a test, handed to another thread — `runBlocking(Dispatchers.IO) { … }`, the shape
+    # the helper itself uses — it cannot starve the thread the composition runs on. In the
+    # app there is no such excuse: the caller is still parked, so it is refused however the
+    # block is dispatched.
+    [[ $dispatched == 1 && $mode == test ]] && continue
     # A block that does not reach the store has nothing to wait for, and a block that
     # writes or reads `first()` gives the composition its turn inside the window.
     printf '%s\n' "$body" | grep -qE "$store_here" || continue
     printf '%s\n' "$body" | grep -qE "$stored_wait" || continue
-    printf '%s:%s: waits inside runBlocking for a value the stored settings write\n' \
-      "${path#"$root"/}" "$started"
-    blocked=1
+    if [[ $mode == production ]]; then
+      printf '%s:%s: waits inside runBlocking on the stored settings, which blocks the caller\n' \
+        "${path#"$root"/}" "$started"
+      blocked_production=1
+    else
+      printf '%s:%s: waits inside runBlocking for a value the stored settings write\n' \
+        "${path#"$root"/}" "$started"
+      blocked=1
+    fi
     offenders=$((offenders + 1))
   done <<<"$blocks"
 done < <(find "$target" -type f -name '*.kt' -print0)
 
 if ((offenders)); then
-  cat >&2 <<'EOF'
+  if [[ $mode != production ]]; then
+    cat >&2 <<'EOF'
 
 Wait for the stored value with the helper that keeps the composition running:
 
@@ -424,6 +483,16 @@ Wait for the stored value with the helper that keeps the composition running:
 
 `awaitStoredSettings` lives in app/src/androidTest/java/com/nardech/vdoplayer/testing/.
 EOF
+  fi
+  if ((blocked_production)); then
+    cat >&2 <<'EOF'
+
+A `runBlocking` in the app parks whatever thread called it — a click, a composition, the
+application start — until the store answers, and a main thread parked that long is an ANR.
+Collect `settings` where it is shown (the screens already do), or launch the work in a
+scope and return; a block handed to another dispatcher still parks the caller.
+EOF
+  fi
   if ((polled)); then
     cat >&2 <<'EOF'
 
@@ -445,5 +514,10 @@ EOF
   exit 1
 fi
 
-printf 'no instrumented test waits on the stored settings from the test thread (%d file(s) read)\n' \
-  "$files"
+if [[ $mode == production ]]; then
+  printf 'no production code waits on the stored settings with runBlocking (%d file(s) read)\n' \
+    "$files"
+else
+  printf 'no instrumented test waits on the stored settings from the test thread (%d file(s) read)\n' \
+    "$files"
+fi
