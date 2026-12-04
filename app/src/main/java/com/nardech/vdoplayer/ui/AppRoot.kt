@@ -62,6 +62,7 @@ fun AppRoot(
     container: AppContainer,
     settings: AppSettings,
     sharedMediaUri: String?,
+    inPip: Boolean = false,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as Application
@@ -116,6 +117,7 @@ fun AppRoot(
                 settings = settings,
                 snackbarHost = snackbarHost,
                 resumePositions = resumePositions,
+                inPip = inPip,
                 onSaveProgress = { item, positionMs, durationMs ->
                     scope.launch {
                         container.history.record(

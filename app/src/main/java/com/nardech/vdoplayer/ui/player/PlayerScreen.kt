@@ -22,9 +22,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -97,12 +94,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -241,6 +236,8 @@ fun PlayerScreen(
     onForgetAudioCodec: (String) -> Unit,
     onSetControlsEdge: (ControlsEdge) -> Unit,
     onClose: () -> Unit,
+    /** Whether the activity sits in a picture-in-picture window right now. */
+    inPip: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
@@ -256,6 +253,30 @@ fun PlayerScreen(
     // pinch is anchored to the fingers rather than to the middle (see PlayerZoomPolicy), so
     // the detail between them is what grows.
     var zoomView by remember { mutableStateOf(PlayerZoomPolicy.IDLE) }
+    // A pinch belongs to the frame it was taken on. Everything that leaves that frame
+    // puts the picture back on the fit, so a zoom cannot outlive the screen it was made
+    // on — and the log says so, because a reset nobody can see is a reset nobody can
+    // tell from state that quietly survived.
+    val resetZoom: () -> Unit = {
+        if (zoomView != PlayerZoomPolicy.IDLE) {
+            zoomView = PlayerZoomPolicy.IDLE
+            LogBus.i(LogTag.UI, "Zoom reset to the fit")
+        }
+    }
+    // The screen is left from the bar's close button or from Back, and both go through
+    // here, so the reset is stated once instead of at each door.
+    val closePlayer: () -> Unit = {
+        resetZoom()
+        onClose()
+    }
+
+    // PiP is a window the system scales the picture into, and it does not always start
+    // from the button: the params ask for auto-enter, so pressing Home shrinks the video
+    // on its own. Either way a magnified, panned frame would arrive in the small window
+    // cropped, so the picture goes back to its fit as the window shrinks.
+    LaunchedEffect(inPip) {
+        if (inPip) resetZoom()
+    }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAspectDialog by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
@@ -434,7 +455,7 @@ fun PlayerScreen(
         },
         onClose = {
             LogBus.i(LogTag.UI, "Back pressed in the player: returning to the list")
-            onClose()
+            closePlayer()
         },
     )
 
@@ -709,6 +730,23 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                // The pinch is asked of the screen, not of the picture's layer: the
+                // control bar, the hint cards and the seek bar are drawn above the
+                // video, so a gesture made over one of them never reaches the layer
+                // under it. playerPinch reads the screen first and consumes the two
+                // fingers it uses.
+                .playerPinch(enabled = settings.gesturesEnabled && !locked) { sample ->
+                    zoomView = PlayerZoomPolicy.pinch(
+                        view = zoomView,
+                        gestureZoom = sample.gestureZoom,
+                        panX = sample.panX,
+                        panY = sample.panY,
+                        fingersX = sample.fingersX,
+                        fingersY = sample.fingersY,
+                        width = sample.width,
+                        height = sample.height,
+                    )
+                }
                 .pointerInput(settings.gesturesEnabled, locked) {
                     if (!settings.gesturesEnabled || locked) return@pointerInput
                     var dragging = false
@@ -837,34 +875,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clipToBounds()
-                    .pointerInput(settings.gesturesEnabled, locked) {
-                        if (!settings.gesturesEnabled || locked) return@pointerInput
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Main)
-                                // One finger is the drag layer's business (seek, brightness,
-                                // volume); a pinch is the one gesture that needs two, and
-                                // handling it here consumes the events before that layer
-                                // reads them as a seek.
-                                if (event.changes.count { it.pressed } < 2) continue
-                                val fingers = event.calculateCentroid(useCurrent = false)
-                                if (fingers == Offset.Unspecified) continue
-                                val pan = event.calculatePan()
-                                zoomView = PlayerZoomPolicy.pinch(
-                                    view = zoomView,
-                                    gestureZoom = event.calculateZoom(),
-                                    panX = pan.x,
-                                    panY = pan.y,
-                                    fingersX = fingers.x,
-                                    fingersY = fingers.y,
-                                    width = size.width.toFloat(),
-                                    height = size.height.toFloat(),
-                                )
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                    },
+                    .clipToBounds(),
             ) {
                 AndroidView(
                     factory = { ctx ->
@@ -1038,7 +1049,7 @@ fun PlayerScreen(
                     },
                     onToggleLock = { locked = !locked },
                     onChangeControlsEdge = { showEdgeDialog = true },
-                    onClose = onClose,
+                    onClose = closePlayer,
                     onPlayPause = { playback.togglePlayPause() },
                     onPrevious = {
                         if (state.hasPrevious) {

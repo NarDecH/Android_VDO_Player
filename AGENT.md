@@ -107,7 +107,12 @@ Verification rules that apply to this repository:
   its own `SnackbarHost`, and only a `createComposeRule()` test can show that an
   announcement reaches the screen. Its `ui-test-manifest` activity comes from
   `debugImplementation`, which is why that dependency belongs there rather than in
-  `androidTestImplementation`. `ui/library/LibraryFolderSectionsTest` does the same for
+  `androidTestImplementation`. `ui/player/PlayerPinchTest` does the same for the pinch:
+  it draws a button over the whole area the gesture is applied to, pinches over it, and
+  insists that the picture scaled and the button was not pressed — which is the
+  difference between a gesture the screen reads and one only the layer beneath the
+  controls could ever have seen.
+  `ui/library/LibraryFolderSectionsTest` does the same for
   the grouped library: it drives `LibraryGrid` directly — the screen around it needs a
   media permission, MediaStore and the settings store before it draws a tile — and
   checks that each heading names its folder, carries that folder's count, spans the

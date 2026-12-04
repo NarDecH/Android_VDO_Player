@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nardech.vdoplayer.logging.LogBus
 import com.nardech.vdoplayer.logging.LogTag
@@ -16,6 +17,13 @@ import com.nardech.vdoplayer.ui.AppRoot
 import com.nardech.vdoplayer.ui.theme.VdoPlayerTheme
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * Whether the app sits in a picture-in-picture window. The player needs it because a
+     * pinch is a fact about the frame it was taken on, and the small window is not that
+     * frame; the callback below is the one place the system says the window changed.
+     */
+    private val pipMode = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +58,7 @@ class MainActivity : ComponentActivity() {
                     container = container,
                     settings = settings,
                     sharedMediaUri = sharedMedia,
+                    inPip = pipMode.value,
                 )
             }
         }
@@ -65,6 +74,7 @@ class MainActivity : ComponentActivity() {
         newConfig: android.content.res.Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipMode.value = isInPictureInPictureMode
         LogBus.i(LogTag.UI, "PiP mode changed: inPip=$isInPictureInPictureMode")
     }
 
