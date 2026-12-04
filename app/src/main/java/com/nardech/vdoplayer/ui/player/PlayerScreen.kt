@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -236,6 +237,18 @@ fun PlayerScreen(
     onClose: () -> Unit,
     /** Whether the activity sits in a picture-in-picture window right now. */
     inPip: Boolean = false,
+    /**
+     * Where the picture sits after a pinch. IDLE is the fit the screen opens with, and a
+     * pinch is anchored to the fingers rather than to the middle (see PlayerZoomPolicy),
+     * so the detail between them is what grows.
+     *
+     * A parameter because the screen puts it back on the fit in two places — when it
+     * closes and when the app enters picture-in-picture — and a device test has to watch
+     * both happen; every other caller takes the default.
+     */
+    zoomState: MutableState<VideoZoom> = remember {
+        mutableStateOf(PlayerZoomPolicy.IDLE)
+    },
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
@@ -247,17 +260,13 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
-    // Where the picture sits after a pinch. IDLE is the fit the screen opens with, and a
-    // pinch is anchored to the fingers rather than to the middle (see PlayerZoomPolicy), so
-    // the detail between them is what grows.
-    val zoomView = remember { mutableStateOf(PlayerZoomPolicy.IDLE) }
     // A pinch belongs to the frame it was taken on. Everything that leaves that frame
     // puts the picture back on the fit, so a zoom cannot outlive the screen it was made
     // on — and the log says so, because a reset nobody can see is a reset nobody can
     // tell from state that quietly survived.
     val resetZoom: () -> Unit = {
-        if (zoomView.value != PlayerZoomPolicy.IDLE) {
-            zoomView.value = PlayerZoomPolicy.IDLE
+        if (zoomState.value != PlayerZoomPolicy.IDLE) {
+            zoomState.value = PlayerZoomPolicy.IDLE
             LogBus.i(LogTag.UI, "Zoom reset to the fit")
         }
     }
@@ -728,7 +737,7 @@ fun PlayerScreen(
         PlayerZoomSurface(
             mediaId = state.mediaId,
             gesturesEnabled = settings.gesturesEnabled && !locked,
-            zoomState = zoomView,
+            zoomState = zoomState,
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(settings.gesturesEnabled, locked) {

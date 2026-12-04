@@ -6,8 +6,11 @@ package com.nardech.vdoplayer.ui.player
  * [scale] multiplies the picture around the middle of the view, and [panX] / [panY] are the
  * pixels it has been moved by from there: at 1× with no pan it is exactly the frame the
  * aspect mode laid out.
+ *
+ * Public because [PlayerScreen] takes it as a parameter; the arithmetic that makes one
+ * stays inside [PlayerZoomPolicy].
  */
-internal data class VideoZoom(
+data class VideoZoom(
     val scale: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,

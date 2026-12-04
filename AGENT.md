@@ -115,6 +115,12 @@ Verification rules that apply to this repository:
   mapping that point through the transform the picture is drawn with; and a new media
   id puts the picture back at 1× with nothing panned away, which is what a new file has
   to open at.
+  `ui/player/PlayerZoomResetTest` asks the screen itself for the two resets `PlayerPinchTest`
+  cannot see: it composes `PlayerScreen` with an empty queue and a `PlaybackViewModel`
+  that is never asked to connect, pinches the surface, and then either presses the bar's
+  Close or sets the picture-in-picture flag — the picture has to be back at 1× with
+  nothing panned away. Both paths belong to the screen rather than to the surface, which
+  is why they needed a test of their own.
   `ui/library/LibraryFolderSectionsTest` does the same for
   the grouped library: it drives `LibraryGrid` directly — the screen around it needs a
   media permission, MediaStore and the settings store before it draws a tile — and
