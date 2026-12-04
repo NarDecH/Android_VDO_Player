@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
+import android.view.LayoutInflater
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -21,6 +22,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -91,10 +95,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -244,6 +252,10 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
+    // Where the picture sits after a pinch. IDLE is the fit the screen opens with, and a
+    // pinch is anchored to the fingers rather than to the middle (see PlayerZoomPolicy), so
+    // the detail between them is what grows.
+    var zoomView by remember { mutableStateOf(PlayerZoomPolicy.IDLE) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAspectDialog by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
@@ -818,21 +830,66 @@ fun PlayerScreen(
                     )
                 },
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    }
-                },
-                update = { view ->
-                    view.player = playback.controller
-                    view.resizeMode = aspectMode.resizeMode
-                    view.keepScreenOn = settings.keepScreenOn
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            // A zoom belongs to the frame it was taken on, so the next file opens at the
+            // fit instead of inheriting the last one's magnification.
+            LaunchedEffect(state.mediaId) { zoomView = PlayerZoomPolicy.IDLE }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .pointerInput(settings.gesturesEnabled, locked) {
+                        if (!settings.gesturesEnabled || locked) return@pointerInput
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                // One finger is the drag layer's business (seek, brightness,
+                                // volume); a pinch is the one gesture that needs two, and
+                                // handling it here consumes the events before that layer
+                                // reads them as a seek.
+                                if (event.changes.count { it.pressed } < 2) continue
+                                val fingers = event.calculateCentroid(useCurrent = false)
+                                if (fingers == Offset.Unspecified) continue
+                                val pan = event.calculatePan()
+                                zoomView = PlayerZoomPolicy.pinch(
+                                    view = zoomView,
+                                    gestureZoom = event.calculateZoom(),
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    fingersX = fingers.x,
+                                    fingersY = fingers.y,
+                                    width = size.width.toFloat(),
+                                    height = size.height.toFloat(),
+                                )
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        // Inflated rather than built, because the surface type is an
+                        // attribute: a TextureView is what a transform can scale.
+                        LayoutInflater.from(ctx)
+                            .inflate(R.layout.view_player, null) as PlayerView
+                    },
+                    update = { view ->
+                        view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        view.setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        view.player = playback.controller
+                        view.resizeMode = aspectMode.resizeMode
+                        view.keepScreenOn = settings.keepScreenOn
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoomView.scale
+                            scaleY = zoomView.scale
+                            translationX = zoomView.panX
+                            translationY = zoomView.panY
+                        },
+                )
+            }
 
             if (state.isBuffering) {
                 CircularProgressIndicator(

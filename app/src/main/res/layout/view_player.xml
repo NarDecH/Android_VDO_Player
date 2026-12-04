@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The player's video surface, as a TextureView rather than the library's default.
+
+  A pinch scales the picture, and a SurfaceView is composited as its own layer: the view it
+  lives in scales while the video inside keeps its size. A TextureView is an ordinary view,
+  so the transform in PlayerScreen reaches the frames themselves. The cost of the choice is
+  on the TextureView side of the comparison: HDR output is limited to what that path
+  supports, and its frames are copied once more than a SurfaceView's.
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:surface_type="texture_view"
+    app:use_controller="false" />
