@@ -92,11 +92,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -252,14 +250,14 @@ fun PlayerScreen(
     // Where the picture sits after a pinch. IDLE is the fit the screen opens with, and a
     // pinch is anchored to the fingers rather than to the middle (see PlayerZoomPolicy), so
     // the detail between them is what grows.
-    var zoomView by remember { mutableStateOf(PlayerZoomPolicy.IDLE) }
+    val zoomView = remember { mutableStateOf(PlayerZoomPolicy.IDLE) }
     // A pinch belongs to the frame it was taken on. Everything that leaves that frame
     // puts the picture back on the fit, so a zoom cannot outlive the screen it was made
     // on — and the log says so, because a reset nobody can see is a reset nobody can
     // tell from state that quietly survived.
     val resetZoom: () -> Unit = {
-        if (zoomView != PlayerZoomPolicy.IDLE) {
-            zoomView = PlayerZoomPolicy.IDLE
+        if (zoomView.value != PlayerZoomPolicy.IDLE) {
+            zoomView.value = PlayerZoomPolicy.IDLE
             LogBus.i(LogTag.UI, "Zoom reset to the fit")
         }
     }
@@ -727,26 +725,12 @@ fun PlayerScreen(
     }
 
     Surface(color = Color.Black) {
-        Box(
+        PlayerZoomSurface(
+            mediaId = state.mediaId,
+            gesturesEnabled = settings.gesturesEnabled && !locked,
+            zoomState = zoomView,
             modifier = Modifier
                 .fillMaxSize()
-                // The pinch is asked of the screen, not of the picture's layer: the
-                // control bar, the hint cards and the seek bar are drawn above the
-                // video, so a gesture made over one of them never reaches the layer
-                // under it. playerPinch reads the screen first and consumes the two
-                // fingers it uses.
-                .playerPinch(enabled = settings.gesturesEnabled && !locked) { sample ->
-                    zoomView = PlayerZoomPolicy.pinch(
-                        view = zoomView,
-                        gestureZoom = sample.gestureZoom,
-                        panX = sample.panX,
-                        panY = sample.panY,
-                        fingersX = sample.fingersX,
-                        fingersY = sample.fingersY,
-                        width = sample.width,
-                        height = sample.height,
-                    )
-                }
                 .pointerInput(settings.gesturesEnabled, locked) {
                     if (!settings.gesturesEnabled || locked) return@pointerInput
                     var dragging = false
@@ -867,16 +851,7 @@ fun PlayerScreen(
                         },
                     )
                 },
-        ) {
-            // A zoom belongs to the frame it was taken on, so the next file opens at the
-            // fit instead of inheriting the last one's magnification.
-            LaunchedEffect(state.mediaId) { zoomView = PlayerZoomPolicy.IDLE }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds(),
-            ) {
+            video = {
                 AndroidView(
                     factory = { ctx ->
                         // Inflated rather than built, because the surface type is an
@@ -891,17 +866,10 @@ fun PlayerScreen(
                         view.resizeMode = aspectMode.resizeMode
                         view.keepScreenOn = settings.keepScreenOn
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomView.scale
-                            scaleY = zoomView.scale
-                            translationX = zoomView.panX
-                            translationY = zoomView.panY
-                        },
+                    modifier = Modifier.fillMaxSize(),
                 )
-            }
-
+            },
+        ) {
             if (state.isBuffering) {
                 CircularProgressIndicator(
                     modifier = Modifier
