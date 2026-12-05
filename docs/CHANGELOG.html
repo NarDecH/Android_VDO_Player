@@ -36,6 +36,15 @@
 
   <article class="prose">
 
+    <h2 id="v1-6-0">1.6.0 — 2026-12-05</h2>
+    <ul>
+      <li><span class="tag added">added</span> <strong>Two fingers zoom the picture, at the point you pinched</strong> — the player could fit, crop and stretch a video, but never magnify it. Spreading two fingers now scales the picture up to 3×, and the spot between them stays under them while it grows, so a detail in a corner can be brought to the middle instead of guessing where the zoom went. The gesture is read by the player screen itself rather than by the picture underneath the controls: a pinch that starts on the seek bar or on a button zooms, and does not also press it</li>
+      <li><span class="tag added">added</span> <strong>A pinch is still a pinch</strong> — the four edges of the picture are not a limit any more: the zoom pans as it grows and the picture is clipped to the player, so nothing spills over the rest of the screen. One finger still does what it did (drag for brightness, volume and seek, double tap to skip), and a single finger never zooms</li>
+      <li><span class="tag changed">changed</span> <strong>The picture goes back to the fit by itself</strong> — closing the player, entering picture-in-picture and opening the next file all start at 1× with nothing panned away, because a zoom that survived into a small PiP window or into the next episode would be a picture with its edges cut off and no way to know why</li>
+      <li><span class="tag changed">changed</span> <strong>The video is drawn through a <code>TextureView</code></strong> — a <code>SurfaceView</code>'s picture is composited by the system at its own size, so scaling it in the UI would have moved an unchanged image around the screen. The visible difference is that the picture now lives in the view hierarchy with everything else</li>
+      <li><span class="tag changed">changed</span> Covered on the emulator: three instrumented cases drive the player's own surface (a pinch over a button magnifies instead of pressing it, the point between the fingers lands where it was, a new media id opens at 1×) and two compose the player screen to press its Close and to set the picture-in-picture flag, which are the two resets the surface cannot see. Seven JVM cases pin the maths (45 instrumented tests, 163 JVM tests)</li>
+    </ul>
+
     <h2 id="v1-5-4">1.5.4 — 2026-10-30</h2>
     <ul>
       <li><span class="tag changed">changed</span> <strong>The rest of the app speaks as clearly as the player</strong> — the audit 1.5.3 gave the player now covers the library, Settings and the transfer screen. A file in the library is no longer read out twice: the thumbnail was named after the file, beside a caption with the same words. The default-speed slider says which setting it is and the speed itself ("1.5x") instead of a bare number, and can still be adjusted by a screen reader's swipe. A chip says the row it answers ("Columns, 3") rather than a bare "3, selected", and the card titles are headings, so heading navigation moves between the cards instead of finding none</li>

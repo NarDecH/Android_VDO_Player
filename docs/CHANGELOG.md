@@ -4,6 +4,44 @@ All notable changes to VDO Player are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-05
+
+### Added
+
+- **Two fingers zoom the picture, at the point you pinched** — the player could fit,
+  crop and stretch a video, but never magnify it. Spreading two fingers now scales the
+  picture up to 3×, and the spot between them stays under them while it grows, so a
+  detail in a corner can be brought to the middle instead of guessing where the zoom
+  went. The gesture is read by the player screen itself rather than by the picture
+  underneath the controls: a pinch that starts on the seek bar or on a button zooms,
+  and does not also press it.
+- **A pinch is still a pinch** — the four edges of the picture are not a limit any
+  more: the zoom pans as it grows and the picture is clipped to the player, so nothing
+  spills over the rest of the screen. One finger still does what it did — drag for
+  brightness, volume and seek, double tap to skip — and a single finger never zooms.
+
+### Changed
+
+- **The picture goes back to the fit by itself** — closing the player, entering
+  picture-in-picture and opening the next file all start at 1× with nothing panned
+  away, because a zoom that survived into a small PiP window or into the next episode
+  would be a picture with its edges cut off and no way to know why.
+- **The video is drawn through a `TextureView`** — a `SurfaceView`'s picture is
+  composited by the system at its own size, so scaling it in the UI would have moved an
+  unchanged image around the screen. The visible difference is that the picture now
+  lives in the view hierarchy with everything else.
+
+### Tests
+
+- **Covered on the emulator** — three instrumented cases drive the player's own surface:
+  a pinch over a button that fills it magnifies instead of pressing, the point between
+  the fingers lands where it was (checked through the transform the picture is drawn
+  with), and a new media id opens at 1×. Two more compose the player screen and press
+  its Close or set the picture-in-picture flag, which are the two resets the surface
+  cannot see. Seven JVM cases pin the maths — the clamp, the focal point and the
+  pan limits — so the geometry is checked without a device (45 instrumented tests,
+  163 JVM tests).
+
 ## [1.5.5] — 2026-11-06
 
 ### Added
@@ -522,7 +560,8 @@ First public release. Everything below is new.
 
 ---
 
-[Unreleased]: https://github.com/NarDecH/Android_VDO_Player/compare/v1.5.5...HEAD
+[Unreleased]: https://github.com/NarDecH/Android_VDO_Player/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/NarDecH/Android_VDO_Player/releases/tag/v1.6.0
 [1.5.5]: https://github.com/NarDecH/Android_VDO_Player/releases/tag/v1.5.5
 [1.5.4]: https://github.com/NarDecH/Android_VDO_Player/releases/tag/v1.5.4
 [1.5.3]: https://github.com/NarDecH/Android_VDO_Player/releases/tag/v1.5.3
